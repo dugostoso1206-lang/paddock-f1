@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#14213d">
+<title>Paddock F1</title>
+<style>
+:root{--bg:#eef1f5;--card:#fff;--ink:#14213d;--mute:#5b6478;--kerb:#d7263d;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101827;--card:#1b2438;--ink:#eef1f5;--mute:#a3acc2;--kerb:#ff5268;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;padding:env(safe-area-inset-top) 16px 90px}
+h1{font-style:italic;margin:16px 0 8px}
+.kerb{height:8px;background:repeating-linear-gradient(90deg,var(--kerb) 0 24px,#fff 24px 48px)}
+article{background:var(--card);border-radius:8px;padding:14px;margin:12px 0}
+h2{font-size:1.15rem;margin:0 0 6px}
+small{color:var(--mute);display:block}
+.row{display:flex;justify-content:space-between;gap:12px;padding:5px 0;font-variant-numeric:tabular-nums}
+#count{font-size:2rem;font-weight:800}
+a{color:inherit;font-weight:600}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);padding-bottom:env(safe-area-inset-bottom)}
+button{flex:1;border:0;border-top:4px solid transparent;background:none;color:var(--mute);font:inherit;padding:14px 4px}
+button[aria-selected=true]{border-color:var(--kerb);color:var(--ink);font-weight:700}
+</style>
+</head>
+<body>
+<h1>Paddock F1</h1><div class="kerb"></div>
+<main id="out" aria-live="polite"></main>
+<nav>
+<button data-t="next">Próxima</button>
+<button data-t="cal">Calendário</button>
+<button data-t="tab">Pontos</button>
+<button data-t="news">Notícias</button>
+</nav>
+<script>
+const API='https://api.jolpi.ca/ergast/f1/';
+const FEED='https://motorsport.uol.com.br/rss/f1/news/';
+const out=document.getElementById('out');
+let tab='next',timer;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const cache={};
+async function get(url){
+  if(cache[url])return cache[url];
+  const r=await fetch(url);
+  if(!r.ok)throw Error(r.status);
+  return cache[url]=await r.json();
+}
+const when=s=>s.time?new Date(s.date+'T'+s.time):new Date(s.date+'T12:00:00');
+const fmt=s=>when(s).toLocaleString('pt-BR',s.time?{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit'})+(s.time?'':' (horário a definir)');
+const NAMES={FirstPractice:'Treino livre 1',SecondPractice:'Treino livre 2',ThirdPractice:'Treino livre 3',SprintQualifying:'Classificação sprint',Sprint:'Sprint',Qualifying:'Classificação'};
+const sessions=r=>Object.keys(NAMES).filter(k=>r[k]).map(k=>[NAMES[k],r[k]]).concat([['Corrida',r]]).sort((a,b)=>when(a[1])-when(b[1]));
+const rows=r=>sessions(r).map(([n,s])=>`<div class="row"><span>${n}</span><span>${fmt(s)}</span></div>`).join('');
+async function upcoming(){
+  const y=new Date().getFullYear();
+  for(const year of [y,y+1]){
+    const races=(await get(API+year+'.json')).MRData.RaceTable.Races;
+    const next=races.filter(r=>when(r).getTime()+3*36e5>Date.now());
+    if(next.length)return next;
+  }
+  return [];
+}
+const views={
+  async next(){
+    const [r]=await upcoming();
+    if(!r)return '<article>O próximo calendário ainda não está disponível.</article>';
+    const tick=()=>{
+      const el=document.getElementById('count');if(!el)return;
+      const m=Math.max(0,Math.floor((when(r)-Date.now())/6e4));
+      el.textContent=`${Math.floor(m/1440)}d ${Math.floor(m/60)%24}h ${m%60}min`;
+    };
+    setTimeout(()=>{tick();timer=setInterval(tick,30000)});
+    return `<article><h2>${esc(r.raceName)}</h2><small>${esc(r.Circuit.circuitName)}</small><div id="count"></div><small>para a largada</small></article><article>${rows(r)}<small>Horários no fuso do seu celular</small></article>`;
+  },
+  async cal(){
+    const list=await upcoming();
+    return list.map(r=>`<article><h2>${esc(r.round)}. ${esc(r.raceName)}</h2>${rows(r)}</article>`).join('')||'<article>Sem corridas publicadas.</article>';
+  },
+  async tab(){
+    const y=new Date().getFullYear();
+    for(const year of [y,y-1]){
+      const l=(await get(API+year+'/driverstandings.json')).MRData.StandingsTable.StandingsLists[0];
+      if(l)return `<article><h2>Pilotos ${year}</h2>`+l.DriverStandings.map(d=>`<div class="row"><span>${esc(d.positionText)}. ${esc(d.Driver.givenName+' '+d.Driver.familyName)}</span><span>${esc(d.points)} pts</span></div>`).join('')+'</article>';
+    }
+    return '<article>Sem classificação ainda.</article>';
+  },
+  async news(){
+    const more='<article><a href="https://news.google.com/search?q=F%C3%B3rmula%201&hl=pt-BR&gl=BR">Ver mais no Google Notícias</a></article>';
+    try{
+      const d=await get('https://api.rss2json.com/v1/api.json?rss_url='+encodeURIComponent(FEED));
+      if(d.status!=='ok'||!d.items.length)throw Error();
+      return d.items.map(i=>`<article><a href="${esc(/^https?:/.test(i.link)?i.link:'#')}" target="_blank" rel="noopener">${esc(i.title)}</a><small>${esc(i.pubDate.slice(0,10).split('-').reverse().join('/'))}</small></article>`).join('')+more;
+    }catch(e){return '<article>Não consegui carregar as notícias agora.</article>'+more}
+  }
+};
+async function show(t){
+  tab=t;clearInterval(timer);
+  document.querySelectorAll('button').forEach(b=>b.setAttribute('aria-selected',b.dataset.t===t));
+  out.innerHTML='<article>Carregando…</article>';
+  let html;
+  try{html=await views[t]()}catch(e){html='<article>Não foi possível buscar os dados. Confira a internet e toque na aba de novo.</article>'}
+  if(tab===t)out.innerHTML=html;
+}
+document.querySelectorAll('button').forEach(b=>b.onclick=()=>show(b.dataset.t));
+show('next');
+</script>
+</body>
+</html>
